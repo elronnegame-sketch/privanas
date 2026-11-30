@@ -1,0 +1,129 @@
+#!/bin/sh
+# Configuration de PrivaNAS dans le système de l'ISO (exécuté dans le chroot par live-build).
+set -e
+
+# Dépôts Debian officiels : sans eux, le NAS installé ne reçoit aucune mise à jour de sécurité.
+rm -f /etc/apt/sources.list
+cat > /etc/apt/sources.list.d/debian.sources <<'EOF'
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: trixie trixie-updates
+Components: main contrib non-free non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: http://security.debian.org/debian-security
+Suites: trixie-security
+Components: main contrib non-free non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+
+# Heure synchronisée (signatures apt, certificats, journaux, sauvegardes).
+systemctl enable systemd-timesyncd.service 2>/dev/null || true
+
+# Groupe des utilisateurs NAS et arborescence.
+groupadd -f nasusers
+mkdir -p /srv/pool /srv/disks /var/snapraid /etc/privanas /etc/exports.d
+chmod 700 /etc/privanas
+
+# /srv/pool n'est PAS rendu immuable ici (chattr +i) : squashfs ne conserve pas cet attribut et
+# l'installateur recopie les fichiers sans lui ; de plus un dossier immuable dans le chroot
+# empêcherait « lb clean » / rm -rf de nettoyer le dossier de construction. La protection est
+# posée à chaque démarrage du système installé par privanas-pool-guard.service.
+systemctl enable privanas-pool-guard.service
+
+# Samba : on garde le smb.conf Debian (géré par ucf) et on ajoute seulement deux inclusions
+# à la fin : nos réglages globaux (qui remplacent ceux de Debian) puis les partages de privanasd.
+install -m 644 /usr/share/privanas/samba-global.conf /etc/samba/privanas-global.conf
+[ -f /etc/samba/privanas-shares.conf ] || echo "# Géré par PrivaNAS" > /etc/samba/privanas-shares.conf
+if ! grep -q '^[[:space:]]*include[[:space:]]*=[[:space:]]*/etc/samba/privanas-global.conf' /etc/samba/smb.conf; then
+  cat >> /etc/samba/smb.conf <<'EOF'
+
+# PrivaNAS : réglages globaux puis partages générés par l'interface web (ne pas déplacer).
+include = /etc/samba/privanas-global.conf
+include = /etc/samba/privanas-shares.conf
+EOF
+fi
+if ! testparm -s /etc/samba/smb.conf >/tmp/privanas-testparm.log 2>&1; then
+  cat /tmp/privanas-testparm.log >&2
+  echo "PrivaNAS : configuration Samba invalide" >&2
+  exit 1
+fi
+rm -f /tmp/privanas-testparm.log
+[ -f /etc/exports.d/privanas.exports ] || echo "# Géré par PrivaNAS" > /etc/exports.d/privanas.exports
+[ -f /etc/snapraid.conf ] || echo "# SnapRAID non configuré : ajoute un disque de parité dans PrivaNAS." > /etc/snapraid.conf
+
+# Bannière de la console : affiche l'adresse de l'interface web. /etc/issue appartient à
+# base-files : agetty affiche aussi /etc/issue.d/*.issue après lui.
+install -d -m 755 /etc/issue.d
+install -m 644 /usr/share/privanas/issue /etc/issue.d/privanas.issue
+
+# Locale française.
+sed -i 's/^# *fr_FR.UTF-8/fr_FR.UTF-8/' /etc/locale.gen
+locale-gen
+update-locale LANG=fr_FR.UTF-8
+
+# Réseau : DHCP sur toutes les cartes filaires via systemd-networkd.
+systemctl enable systemd-networkd.service systemd-resolved.service
+ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf || true
+
+# LXC : pont lxcbr0 (10.0.3.0/24, NAT) et carte réseau par défaut des conteneurs.
+cat > /etc/default/lxc-net <<'EOF'
+USE_LXC_BRIDGE="true"
+LXC_BRIDGE="lxcbr0"
+LXC_ADDR="10.0.3.1"
+LXC_NETMASK="255.255.255.0"
+LXC_NETWORK="10.0.3.0/24"
+LXC_DHCP_RANGE="10.0.3.2,10.0.3.254"
+LXC_DHCP_MAX="253"
+EOF
+cat > /etc/lxc/default.conf <<'EOF'
+lxc.net.0.type = veth
+lxc.net.0.link = lxcbr0
+lxc.net.0.flags = up
+lxc.apparmor.profile = generated
+lxc.apparmor.allow_nesting = 1
+EOF
+systemctl enable lxc-net.service lxc.service
+
+# Machines virtuelles : démon libvirt et réseau NAT « default » démarré automatiquement.
+systemctl enable libvirtd.service 2>/dev/null || true
+mkdir -p /etc/libvirt/qemu/networks/autostart
+ln -sf /etc/libvirt/qemu/networks/default.xml /etc/libvirt/qemu/networks/autostart/default.xml 2>/dev/null || true
+
+# Réseau géré uniquement par systemd-networkd : ifupdown lancerait un second client DHCP
+# sur la même carte (deux adresses IP, routes en double).
+apt-get purge -y ifupdown >/dev/null 2>&1 || true
+printf 'auto lo\niface lo inet loopback\n' > /etc/network/interfaces 2>/dev/null || true
+# Ne pas bloquer le démarrage en attendant une carte sans câble.
+mkdir -p /etc/systemd/system/systemd-networkd-wait-online.service.d
+cat > /etc/systemd/system/systemd-networkd-wait-online.service.d/privanas.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=30
+EOF
+
+# Chaque NAS installé doit avoir ses propres clés SSH et son propre identifiant machine
+# (sinon toutes les installations partageraient la clé privée contenue dans l'ISO).
+rm -f /etc/ssh/ssh_host_*
+cat > /etc/systemd/system/privanas-sshkeys.service <<'EOF'
+[Unit]
+Description=PrivaNAS - génération des clés SSH de ce NAS
+ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+Before=ssh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl enable privanas-sshkeys.service
+: > /etc/machine-id
+rm -f /var/lib/dbus/machine-id
+
+# Services.
+systemctl enable privanasd.service smbd.service nmbd.service wsdd2.service avahi-daemon.service ssh.service smartmontools.service
+# NFS est activé à la demande, quand un partage NFS est créé.
+systemctl disable nfs-server.service 2>/dev/null || true

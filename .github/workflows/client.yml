@@ -1,0 +1,110 @@
+# Construit l'application PrivaNAS pour Mac (Apple Silicon + Intel) et Windows.
+# Se lance à chaque tag « client-v* » ou à la main (onglet Actions → Run workflow).
+# Les installateurs sont joints au brouillon de release GitHub.
+name: Application PrivaNAS
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["client-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: --target aarch64-apple-darwin
+            rust_target: aarch64-apple-darwin
+          - platform: macos-latest
+            args: --target x86_64-apple-darwin
+            rust_target: x86_64-apple-darwin
+          - platform: windows-latest
+            args: ""
+            rust_target: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri -> target
+          # ~/.cargo/bin est géré par le cache dédié à cargo-tauri ci-dessous.
+          cache-bin: false
+
+      # cargo-tauri met plusieurs minutes à compiler : on garde le binaire d'une exécution à l'autre
+      # (cargo-tauri sous macOS, cargo-tauri.exe sous Windows).
+      - name: Cache de cargo-tauri
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri*
+          key: cargo-tauri-2-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Outil Tauri
+        shell: bash
+        run: |
+          if [ -x "$HOME/.cargo/bin/cargo-tauri" ] || [ -x "$HOME/.cargo/bin/cargo-tauri.exe" ]; then
+            echo "cargo-tauri déjà présent (cache)"
+          else
+            cargo install tauri-cli --version "^2" --locked
+          fi
+          cargo tauri --version
+
+      # Signature et notarisation Apple (pour plus tard) : ajoute ces secrets dans
+      # Settings → Secrets and variables → Actions pour qu'ils soient utilisés.
+      #   APPLE_CERTIFICATE          certificat « Developer ID Application » exporté en .p12, encodé en base64
+      #   APPLE_CERTIFICATE_PASSWORD mot de passe du .p12
+      #   APPLE_SIGNING_IDENTITY     ex. « Developer ID Application: Nom (TEAMID) »
+      #   APPLE_ID, APPLE_PASSWORD   identifiant Apple et mot de passe d'application (notarisation)
+      #   APPLE_TEAM_ID              identifiant d'équipe Apple
+      # Seuls les secrets renseignés sont exportés : un secret absent vaut une chaîne vide, et une
+      # variable vide ferait échouer la signature. Sans eux, l'application est signée « ad hoc »
+      # (signingIdentity "-" dans tauri.conf.json).
+      - name: Secrets Apple (facultatifs)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -n "${!v}" ]; then
+              # Le certificat base64 peut contenir des retours à la ligne : syntaxe multiligne.
+              { echo "$v<<__FIN__"; printf '%s\n' "${!v}"; echo "__FIN__"; } >> "$GITHUB_ENV"
+              echo "$v : fourni"
+            fi
+          done
+
+      # Produit : .app + .dmg sous macOS (une exécution par architecture), .msi + .exe NSIS sous Windows
+      # (bundle.targets = "all" dans tauri.conf.json).
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: client
+          tauriScript: cargo tauri
+          tagName: client-v__VERSION__
+          releaseName: "Application PrivaNAS v__VERSION__"
+          releaseBody: "Installe PrivaNAS sur ton PC (.exe) ou ton Mac (.dmg), puis connecte-toi à ton NAS."
+          releaseDraft: true
+          args: ${{ matrix.args }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: privanas-${{ matrix.platform }}-${{ matrix.rust_target || 'x64' }}
+          path: |
+            client/src-tauri/target/**/release/bundle/dmg/*.dmg
+            client/src-tauri/target/**/release/bundle/nsis/*.exe
+          if-no-files-found: ignore

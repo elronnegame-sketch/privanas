@@ -1,0 +1,55 @@
+# Base
+sudo
+openssh-server
+locales
+console-setup
+keyboard-configuration
+ca-certificates
+curl
+nano
+htop
+less
+systemd-resolved
+systemd-timesyncd
+
+# Stockage
+fuse3
+mergerfs
+snapraid
+smartmontools
+parted
+gdisk
+e2fsprogs
+xfsprogs
+hdparm
+
+# Partages
+samba
+samba-vfs-modules
+nfs-kernel-server
+wsdd2
+avahi-daemon
+
+# Conteneurs LXC (template « download » : wget, gnupg, xz)
+lxc
+lxcfs
+dnsmasq-base
+iptables
+# Fournit la commande nft (utilisée par libvirt/lxc) ; nftables.service ne doit jamais être activé
+# (le « flush ruleset » de /etc/nftables.conf effacerait le NAT de lxcbr0 et de virbr0).
+nftables
+# Profils AppArmor des conteneurs (lxc.apparmor.profile = generated) et de libvirt.
+apparmor
+wget
+gnupg
+xz-utils
+debootstrap
+
+# Machines virtuelles (QEMU/KVM + libvirt, UEFI)
+qemu-system-x86
+qemu-utils
+libvirt-daemon-system
+# Réseau NAT « default » (virbr0) lié en autostart par le hook.
+libvirt-daemon-config-network
+libvirt-clients
+ovmf

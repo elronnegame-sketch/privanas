@@ -1,0 +1,11 @@
+[Match]
+Name=en* eth*
+
+[Network]
+DHCP=yes
+MulticastDNS=no
+
+[DHCPv4]
+UseDomains=yes
+# Identifiant DHCP = adresse MAC : les réservations faites sur la box fonctionnent.
+ClientIdentifier=mac

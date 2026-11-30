@@ -1,0 +1,10 @@
+[Unit]
+Description=PrivaNAS - synchronisation de la parité SnapRAID
+ConditionPathExists=/etc/snapraid.conf
+After=local-fs.target
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/bin/snapraid sync

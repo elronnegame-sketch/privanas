@@ -1,0 +1,38 @@
+[package]
+name = "privanasd"
+version = "0.5.8"
+edition = "2021"
+description = "PrivaNAS - démon et interface web de gestion NAS (Debian + mergerfs + SnapRAID)"
+license = "MIT"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+portable-pty = "0.8"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+argon2 = "0.5"
+rand = "0.8"
+sysinfo = "0.33"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+futures-util = "0.3"
+sha2 = "0.10"
+ed25519-dalek = "2"
+base64 = "0.22"
+tokio-util = { version = "0.7", features = ["io"] }
+reqwest ={ version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# HTTPS (rustls avec le fournisseur ring : pas d'aws-lc, donc ni cmake ni nasm)
+rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+hyper-util = { version = "0.1", features = ["server-auto", "http1", "http2", "tokio", "service"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1

@@ -1,0 +1,17 @@
+[Unit]
+Description=PrivaNAS - protection de /srv/pool tant que le pool n'est pas monté
+# Point de montage vide rendu immuable : si mergerfs ne se monte pas, Samba, NFS et privanasd
+# échouent au lieu d'écrire sur le disque système. Monter le pool par-dessus reste possible.
+DefaultDependencies=no
+RequiresMountsFor=/srv
+After=systemd-remount-fs.service
+Before=local-fs.target srv-pool.mount
+ConditionPathIsMountPoint=!/srv/pool
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'mkdir -p /srv/pool; if [ -n "`ls -A /srv/pool`" ]; then echo "/srv/pool contient des fichiers : protection non posée"; else chattr +i /srv/pool || echo "chattr impossible sur ce système de fichiers"; fi'
+
+[Install]
+WantedBy=local-fs.target

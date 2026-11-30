@@ -1,0 +1,15 @@
+[Unit]
+Description=PrivaNAS - interface web de gestion
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Environment=PRIVANAS_LISTEN=0.0.0.0:80
+ExecStart=/usr/local/bin/privanasd
+Restart=on-failure
+RestartSec=3
+# Un redémarrage (mise à jour) ne doit pas arrêter les processus lancés par PrivaNAS (mergerfs, conteneurs…).
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

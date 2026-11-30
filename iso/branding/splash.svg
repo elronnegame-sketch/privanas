@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">
+  <defs>
+    <!-- Motif discret de baies : traits horizontaux + montants, limité au haut de l'écran -->
+    <pattern id="rack" width="40" height="20" patternUnits="userSpaceOnUse">
+      <rect x="0" y="19" width="40" height="1" fill="#1B2432"/>
+      <rect x="0" y="0" width="1" height="20" fill="#1B2432"/>
+    </pattern>
+  </defs>
+  <rect width="800" height="600" fill="#070A11"/>
+  <!-- Grille uniquement dans la zone haute (y 0-280), la zone du menu reste nue -->
+  <rect x="0" y="0" width="800" height="280" fill="url(#rack)" opacity="0.55"/>
+  <!-- Cadre central masquant la grille derrière le titre -->
+  <rect x="150" y="40" width="500" height="214" rx="10" fill="#070A11"/>
+  <rect x="150.5" y="40.5" width="499" height="213" rx="10" fill="none" stroke="#1B2432"/>
+
+  <!-- Logo : carré arrondi bleu plein, 3 barres blanches -->
+  <g transform="translate(400 98)">
+    <rect x="-34" y="-34" width="68" height="68" rx="14" fill="#4C86FF"/>
+    <rect x="-21" y="-19" width="42" height="8.5" rx="2" fill="#FFFFFF"/>
+    <rect x="-21" y="-4.25" width="42" height="8.5" rx="2" fill="#FFFFFF"/>
+    <rect x="-21" y="10.5" width="42" height="8.5" rx="2" fill="#FFFFFF"/>
+  </g>
+
+  <text x="400" y="186" text-anchor="middle" font-family="DejaVu Sans" font-size="46" font-weight="bold" letter-spacing="-1.5" fill="#E8EEF9">Priva<tspan fill="#4C86FF">NAS</tspan></text>
+  <text x="400" y="220" text-anchor="middle" font-family="DejaVu Sans" font-size="15" fill="#8C99AE">Stockage · Partages · Conteneurs · Sauvegardes Proxmox</text>
+
+  <!-- Séparateur au-dessus du menu -->
+  <rect x="0" y="280" width="800" height="1" fill="#2A3647"/>
+  <rect x="370" y="279" width="60" height="3" fill="#4C86FF"/>
+</svg>

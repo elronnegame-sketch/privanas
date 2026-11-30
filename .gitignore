@@ -1,0 +1,22 @@
+# Compilation Rust (démon et application Tauri)
+/target
+/client/src-tauri/target/
+# Fichiers générés par tauri-cli (schémas de capacités, projets mobiles)
+/client/src-tauri/gen/
+
+# Racine factice du mode simulation
+/dev-root
+
+# Construction de l'ISO
+/iso/build
+*.iso
+
+# Captures d'écran et fichiers de test (les icônes et le branding restent suivis)
+/*.png
+/test*.png
+/screenshot*.png
+*.log
+
+# Divers
+.DS_Store
+Thumbs.db

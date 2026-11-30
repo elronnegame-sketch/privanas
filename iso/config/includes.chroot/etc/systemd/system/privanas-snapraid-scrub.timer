@@ -1,0 +1,10 @@
+[Unit]
+Description=PrivaNAS - vérification SnapRAID hebdomadaire
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

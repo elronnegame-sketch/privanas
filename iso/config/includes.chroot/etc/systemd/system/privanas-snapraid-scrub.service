@@ -1,0 +1,11 @@
+[Unit]
+Description=PrivaNAS - vérification de la parité SnapRAID (scrub)
+ConditionPathExists=/etc/snapraid.conf
+After=local-fs.target
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+# 10 % des blocs, uniquement ceux non vérifiés depuis 10 jours.
+ExecStart=/usr/bin/snapraid scrub -p 10 -o 10
