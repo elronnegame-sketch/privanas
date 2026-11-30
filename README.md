@@ -75,7 +75,7 @@ un démon Rust qui sert l'API et l'interface web.
 | **Terminal web** | Shell root dans le navigateur, console des conteneurs et des VM |
 | **Tableau de bord** | CPU par cœur, températures, mémoire, pool, trafic réseau en direct |
 | **Mises à jour** | Automatiques, binaires **signés ed25519**, mises à jour Debian depuis l'interface |
-| **Application PC/Mac** | Parcours et transfert de fichiers, montage du partage en un clic (Windows `.exe`, macOS `.dmg`) |
+| **Application PC/Mac** | Parcours et transfert de fichiers, **partages montés automatiquement comme disques** (`PrivaNAS.jar` pour Windows, macOS et Linux ; Windows `.exe`, macOS `.dmg`) |
 
 ---
 
@@ -216,21 +216,55 @@ PrivaNAS ouvre le partage NFS `proxmox-backup` aux nœuds, ajoute le stockage `p
 
 ![Application PrivaNAS](client-java/docs/capture.png)
 
+![Connexion à PrivaNAS](client-java/docs/connexion.png)
+
 Télécharge **`PrivaNAS.jar`** dans les [Releases](https://github.com/elronnegame-sketch/privanas/releases) et double-clique dessus. C'est le même fichier sur tous les systèmes. Il faut **Java 11 ou plus récent** ([Adoptium Temurin](https://adoptium.net), gratuit).
+
+Version actuelle : **1.1.0** (voir le [journal des modifications](client-java/CHANGELOG.md)).
 
 ```bash
 java -jar PrivaNAS.jar     # si le double-clic n'ouvre rien
 ```
 
+- **Thème sombre** de PrivaNAS, mêmes couleurs que l'interface web (fond `#070A11`, accent `#4C86FF`) : barre latérale des partages, fil d'Ariane, boutons modernes.
 - Trouve tout seul les NAS du réseau local, ou se connecte à une adresse saisie.
 - Jumelage avec un compte NAS ou administrateur : l'appareil reçoit un **jeton**, le mot de passe n'est pas gardé.
 - Parcours des partages et du dossier personnel, **envoi** (bouton ou **glisser-déposer**, dossiers compris), **téléchargement** dans Téléchargements, ouverture avec l'application par défaut, renommage, suppression, nouveau dossier.
 - Fichiers déjà présents : proposition de les remplacer. Programmes et scripts (`.exe`, `.bat`, `.sh`…) jamais ouverts directement.
-- **Monter le partage** : ouvre `\\nas\partage` dans l'Explorateur Windows ou `smb://` dans le Finder.
-- **Déconnecter cet ordinateur** révoque son jeton sur le NAS.
+- **Disques sur le PC** : à la connexion avec un compte utilisateur NAS, chaque partage accessible est monté automatiquement comme disque (voir ci-dessous).
+- **Déconnecter cet ordinateur** révoque son jeton sur le NAS, démonte les disques et oublie les identifiants.
 - Jeton enregistré dans le profil utilisateur, lisible par ce seul compte (`%APPDATA%\PrivaNAS` sous Windows, `~/Library/Application Support/PrivaNAS` sous macOS, `~/.config/privanas` sous Linux).
 
 Raccourcis : `Entrée` ouvrir, `Retour arrière` dossier précédent, `F2` renommer, `Suppr` supprimer, `F5` actualiser.
+
+##### Disques sur le PC
+
+| Système | Montage |
+|---|---|
+| **Windows** | Lecteur réseau, lettres libres à partir de `Z:`, nommé « `<partage>` (PrivaNAS) » dans l'Explorateur. Reconnexion automatique à l'ouverture de session grâce au **Gestionnaire d'identifiants Windows** |
+| **macOS** | Dans `/Volumes`, visible dans le Finder |
+| **Linux** | Via `gio` / GVfs |
+
+- Le mot de passe n'est **jamais enregistré par l'appli** ni passé en ligne de commande.
+- Le compte administrateur de l'interface web n'est **pas un compte Samba** : pour avoir les disques, connecte-toi avec un **compte utilisateur NAS** (sinon l'appli le demande).
+
+##### Dépannage des disques
+
+**Windows 11 24H2 : accès refusé au partage**
+La signature SMB est exigée et l'accès invité est refusé. Utilise un compte utilisateur NAS, pas l'accès invité.
+
+**Aucun disque ne se monte**
+Vérifie que le port **445** (SMB) du NAS est joignable depuis le PC (pare-feu, VPN, réseau invité).
+
+**Erreur 1219 : « plusieurs connexions au même serveur avec des identifiants différents »**
+Windows garde déjà une connexion au NAS avec un autre compte. Supprime-la, puis reconnecte-toi dans l'appli :
+
+```powershell
+net use \\<ip-du-nas> /delete
+```
+
+**macOS : demande d'autorisation**
+Autorise l'appli dans **Réglages Système** si macOS le demande, puis reconnecte-toi.
 
 Compiler soi-même (JDK 11+, aucune dépendance) :
 
@@ -474,6 +508,7 @@ L'interface reprend la charte graphique de **[privahost.fr](https://privahost.fr
 
 - [x] ISO prête à télécharger dans les Releases
 - [x] Application Java en un seul fichier pour Windows, macOS et Linux
+- [x] Partages montés comme disques sur le PC (application Java 1.1.0)
 - [ ] Certificat HTTPS Let's Encrypt
 - [ ] Application macOS signée et notarisée (secrets `APPLE_*` prêts dans le workflow)
 - [ ] Rôles et droits par utilisateur dans l'administration

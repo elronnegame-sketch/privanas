@@ -3,6 +3,7 @@ package fr.privahost.privanas;
 import java.awt.*;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.event.*;
+import java.awt.geom.RoundRectangle2D;
 import java.io.*;
 import java.net.*;
 import java.net.http.*;
@@ -16,7 +17,10 @@ import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.swing.*;
+import javax.swing.border.AbstractBorder;
+import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
+import javax.swing.border.MatteBorder;
 import javax.swing.table.*;
 
 /**
@@ -29,20 +33,18 @@ import javax.swing.table.*;
  */
 public final class PrivaNASApp {
 
-    static final String VERSION = "1.0.0";
-    static final Color ACCENT = new Color(0x1f, 0x6f, 0xeb);
-    static final Color MUTED = new Color(0x66, 0x70, 0x85);
+    static final String VERSION = "1.1.0";
+    static final Color ACCENT = Theme.ACCENT;
+    static final Color MUTED = Theme.INK_SOFT;
 
     public static void main(String[] args) {
         System.setProperty("apple.awt.application.name", "PrivaNAS");
         System.setProperty("apple.laf.useScreenMenuBar", "true");
+        System.setProperty("apple.awt.application.appearance", "NSAppearanceNameDarkAqua");
         System.setProperty("awt.useSystemAAFontSettings", "on");
+        System.setProperty("swing.aatext", "true");
         SwingUtilities.invokeLater(() -> {
-            try {
-                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
-            } catch (Exception ignored) {
-                // apparence par défaut
-            }
+            Theme.install();
             new PrivaNASApp().start();
         });
     }
@@ -64,16 +66,53 @@ public final class PrivaNASApp {
     private final JPasswordField passField = new JPasswordField();
     private final JLabel loginStatus = new JLabel(" ");
     private JButton pairBtn;
+    private JList<Found> foundList;
+    private boolean scanning;
 
     // Navigateur de fichiers
     private String cwd = "/";
     private boolean cwdWritable = false;
+    private boolean loading = false;
     private final Deque<String> history = new ArrayDeque<>();
     private final FileTableModel model = new FileTableModel();
-    private final JTable table = new JTable(model);
+    private final JTable table = new JTable(model) {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            super.paintComponent(g);
+            if (getRowCount() > 0 || loading) return;
+            // État vide, dessiné au centre du tableau
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            Rectangle vis = getVisibleRect();
+            int cx = vis.x + vis.width / 2, cy = vis.y + Math.max(70, vis.height / 2 - 30);
+            new Theme.Glyph("/".equals(cwd) ? Theme.Glyph.DRIVE : Theme.Glyph.FOLDER, 34, Theme.INK_FAINT).paintIcon(this, g2, cx - 17, cy - 44);
+            String t1 = "/".equals(cwd) ? "Aucun partage accessible" : "Ce dossier est vide";
+            String t2 = cwdWritable ? "Glisse des fichiers ici ou clique sur « Envoyer »." : "/".equals(cwd) ? "Demande à l'administrateur du NAS de t'en ouvrir un." : "";
+            g2.setFont(Theme.font(Font.BOLD, 14f));
+            g2.setColor(Theme.INK);
+            FontMetrics fm = g2.getFontMetrics();
+            g2.drawString(t1, cx - fm.stringWidth(t1) / 2, cy + 8);
+            g2.setFont(Theme.font(Font.PLAIN, 12.5f));
+            g2.setColor(Theme.INK_SOFT);
+            fm = g2.getFontMetrics();
+            g2.drawString(t2, cx - fm.stringWidth(t2) / 2, cy + 30);
+            g2.dispose();
+        }
+    };
     private final JLabel pathLabel = new JLabel("/");
     private final JLabel statusLabel = new JLabel(" ");
     private final JLabel nasLabel = new JLabel();
+    private final JLabel userLabel = new JLabel();
+    private final JLabel urlLabel = new JLabel();
+    private final JPanel crumbs = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    private final DefaultListModel<Item> sharesModel = new DefaultListModel<>();
+    private final JList<Item> sharesList = new JList<>(sharesModel);
+    private final Map<String, String> shareLabels = new HashMap<>();
+    /** Zone « Disques sur ce PC » de la barre latérale (lecteurs montés), remplie par ailleurs. */
+    final JPanel disksBox = new JPanel();
     private final JPanel transfersPanel = new JPanel();
     private final ExecutorService transfers = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "transfert");
@@ -84,10 +123,12 @@ public final class PrivaNASApp {
     private void start() {
         frame = new JFrame("PrivaNAS");
         frame.setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
-        frame.setIconImage(appIcon(64));
-        frame.setMinimumSize(new Dimension(760, 520));
-        frame.setSize(1000, 680);
+        frame.setIconImages(Arrays.asList(appIcon(16), appIcon(32), appIcon(64), appIcon(128)));
+        frame.setMinimumSize(new Dimension(880, 600));
+        frame.setSize(1180, 760);
         frame.setLocationRelativeTo(null);
+        frame.getContentPane().setBackground(Theme.BG);
+        root.setBackground(Theme.BG);
         root.add(buildLogin(), "login");
         root.add(buildBrowser(), "browser");
         frame.setContentPane(root);
@@ -109,86 +150,189 @@ public final class PrivaNASApp {
     /* ================================================================== */
 
     private JComponent buildLogin() {
-        JPanel p = new JPanel(new GridBagLayout());
-        p.setBorder(new EmptyBorder(24, 24, 24, 24));
-        JPanel box = new JPanel();
-        box.setLayout(new BoxLayout(box, BoxLayout.Y_AXIS));
-        box.setPreferredSize(new Dimension(460, 520));
+        Theme.Backdrop page = new Theme.Backdrop(new GridBagLayout());
+        page.setBorder(new EmptyBorder(28, 24, 28, 24));
 
-        JLabel title = new JLabel("PrivaNAS", new ImageIcon(appIcon(40)), SwingConstants.LEFT);
-        title.setFont(title.getFont().deriveFont(Font.BOLD, 24f));
-        title.setIconTextGap(12);
-        JLabel sub = new JLabel("Connecte cet ordinateur à ton NAS");
-        sub.setForeground(MUTED);
+        Theme.Card card = new Theme.Card(new GridBagLayout(), Theme.SURFACE, Theme.LINE, 16);
+        card.setBorder(new EmptyBorder(32, 34, 28, 34));
 
-        JList<Found> list = new JList<>(foundModel);
-        list.setVisibleRowCount(5);
-        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        list.addListSelectionListener(e -> {
-            Found f = list.getSelectedValue();
+        JLabel sub = Theme.label("Connecte cet ordinateur à ton NAS pour parcourir et envoyer tes fichiers.", Theme.INK_SOFT, Font.PLAIN, 13f);
+
+        // Liste des NAS détectés
+        foundList = new JList<Found>(foundModel) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected void paintComponent(Graphics g) {
+                super.paintComponent(g);
+                if (getModel().getSize() > 0) return;
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                String t = scanning ? "Recherche des NAS sur le réseau local…" : "Aucun NAS détecté : saisis son adresse ci-dessous.";
+                g2.setFont(Theme.font(Font.PLAIN, 12.5f));
+                g2.setColor(Theme.INK_FAINT);
+                FontMetrics fm = g2.getFontMetrics();
+                g2.drawString(t, (getWidth() - fm.stringWidth(t)) / 2, getHeight() / 2 + fm.getAscent() / 2 - 2);
+                g2.dispose();
+            }
+        };
+        foundList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        foundList.setBackground(Theme.BG);
+        foundList.setFixedCellHeight(54);
+        foundList.setCellRenderer(new FoundRenderer());
+        installListHover(foundList);
+        foundList.addListSelectionListener(e -> {
+            Found f = foundList.getSelectedValue();
             if (f != null) urlField.setText(f.url);
         });
-        JScrollPane listScroll = new JScrollPane(list);
-        listScroll.setPreferredSize(new Dimension(420, 110));
+        JScrollPane listScroll = Theme.scroll(foundList, Theme.BG);
+        Theme.Card listCard = new Theme.Card(new BorderLayout(), Theme.BG, Theme.LINE, 10);
+        listCard.setBorder(new EmptyBorder(4, 4, 4, 4));
+        listCard.add(listScroll);
+        listCard.setPreferredSize(new Dimension(392, 4 * 2 + 3 * 54));
 
-        JButton rescan = new JButton("Rechercher à nouveau");
+        JButton rescan = Theme.small(Theme.button("Rechercher à nouveau", new Theme.Glyph(Theme.Glyph.REFRESH, 14), Theme.GHOST));
         rescan.addActionListener(e -> discover());
+        JPanel listHead = new JPanel(new BorderLayout());
+        listHead.setOpaque(false);
+        listHead.add(fieldLabel("NAS trouvés sur le réseau"), BorderLayout.WEST);
+        listHead.add(rescan, BorderLayout.EAST);
 
-        pairBtn = new JButton("Connecter");
-        pairBtn.setFont(pairBtn.getFont().deriveFont(Font.BOLD));
+        urlField.putClientProperty(Theme.PLACEHOLDER, "ex. 192.168.1.42");
+        userField.putClientProperty(Theme.PLACEHOLDER, "admin, ou ton compte NAS");
+        passField.putClientProperty(Theme.PLACEHOLDER, "••••••••");
+
+        pairBtn = Theme.large(Theme.button("Connecter", null, Theme.PRIMARY));
         pairBtn.addActionListener(e -> pair());
         passField.addActionListener(e -> pair());
 
-        JLabel powered = poweredLabel();
+        loginStatus.setForeground(Theme.INK_SOFT);
+        loginStatus.setFont(Theme.font(Font.PLAIN, 12.5f));
+        loginStatus.setHorizontalAlignment(SwingConstants.CENTER);
 
-        for (JComponent c : new JComponent[] { title, sub }) c.setAlignmentX(0);
-        box.add(title);
-        box.add(Box.createVerticalStrut(4));
-        box.add(sub);
-        box.add(Box.createVerticalStrut(18));
-        box.add(labeled("NAS trouvés sur le réseau", listScroll));
-        JPanel scanRow = row(rescan);
-        box.add(scanRow);
-        box.add(Box.createVerticalStrut(10));
-        box.add(labeled("Adresse du NAS", urlField));
-        box.add(Box.createVerticalStrut(8));
-        box.add(labeled("Utilisateur (compte NAS ou administrateur)", userField));
-        box.add(Box.createVerticalStrut(8));
-        box.add(labeled("Mot de passe", passField));
-        box.add(Box.createVerticalStrut(12));
-        box.add(row(pairBtn));
-        loginStatus.setAlignmentX(0);
-        loginStatus.setForeground(MUTED);
-        box.add(loginStatus);
-        box.add(Box.createVerticalGlue());
-        powered.setAlignmentX(0);
-        box.add(powered);
-        p.add(box);
-        return p;
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridx = 0;
+        gc.gridy = 0;
+        gc.weightx = 1;
+        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.anchor = GridBagConstraints.WEST;
+        card.add(Theme.brand(26), gc);
+        gc.gridy++;
+        gc.insets = new Insets(8, 0, 0, 0);
+        card.add(sub, gc);
+        gc.gridy++;
+        gc.insets = new Insets(22, 0, 6, 0);
+        card.add(listHead, gc);
+        gc.gridy++;
+        gc.insets = new Insets(0, 0, 0, 0);
+        card.add(listCard, gc);
+        Object[][] fields = { { "Adresse du NAS", urlField }, { "Utilisateur (compte NAS ou administrateur)", userField }, { "Mot de passe", passField } };
+        for (Object[] f : fields) {
+            gc.gridy++;
+            gc.insets = new Insets(16, 0, 6, 0);
+            card.add(fieldLabel((String) f[0]), gc);
+            gc.gridy++;
+            gc.insets = new Insets(0, 0, 0, 0);
+            card.add((JComponent) f[1], gc);
+        }
+        gc.gridy++;
+        gc.insets = new Insets(24, 0, 0, 0);
+        card.add(pairBtn, gc);
+        gc.gridy++;
+        gc.insets = new Insets(12, 0, 0, 0);
+        card.add(loginStatus, gc);
+
+        GridBagConstraints pc = new GridBagConstraints();
+        pc.gridx = 0;
+        pc.gridy = 0;
+        page.add(card, pc);
+        pc.gridy = 1;
+        pc.insets = new Insets(18, 0, 0, 0);
+        page.add(poweredLabel(), pc);
+        return Theme.scroll(page, Theme.BG);
     }
 
-    private static JPanel labeled(String label, JComponent c) {
-        JPanel p = new JPanel(new BorderLayout(0, 4));
-        JLabel l = new JLabel(label);
-        l.setForeground(MUTED);
-        p.add(l, BorderLayout.NORTH);
-        p.add(c, BorderLayout.CENTER);
-        p.setAlignmentX(0);
-        p.setMaximumSize(new Dimension(Integer.MAX_VALUE, p.getPreferredSize().height + (c instanceof JScrollPane ? 80 : 0)));
-        return p;
+    private static JLabel fieldLabel(String text) {
+        return Theme.label(text, Theme.INK, Font.BOLD, 12.5f);
     }
 
-    private static JPanel row(JComponent... cs) {
-        JPanel p = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 6));
-        for (JComponent c : cs) p.add(c);
-        p.setAlignmentX(0);
-        p.setMaximumSize(new Dimension(Integer.MAX_VALUE, p.getPreferredSize().height));
-        return p;
+    /** Survol de ligne pour une JList (propriété client lue par les rendus). */
+    private static void installListHover(JList<?> list) {
+        MouseAdapter m = new MouseAdapter() {
+            @Override
+            public void mouseMoved(MouseEvent e) {
+                int i = list.locationToIndex(e.getPoint());
+                if (i >= 0 && !list.getCellBounds(i, i).contains(e.getPoint())) i = -1;
+                if (!Integer.valueOf(i).equals(list.getClientProperty("privanas.hover"))) {
+                    list.putClientProperty("privanas.hover", i);
+                    list.repaint();
+                }
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                list.putClientProperty("privanas.hover", -1);
+                list.repaint();
+            }
+        };
+        list.addMouseListener(m);
+        list.addMouseMotionListener(m);
+    }
+
+    private static boolean hovered(JList<?> list, int index) {
+        return Integer.valueOf(index).equals(list.getClientProperty("privanas.hover"));
+    }
+
+    /** Ligne de la liste des NAS : pastille serveur, nom, adresse et version. */
+    final class FoundRenderer extends JComponent implements ListCellRenderer<Found> {
+        private static final long serialVersionUID = 1L;
+        private Found value;
+        private boolean selected;
+        private boolean hover;
+
+        @Override
+        public Component getListCellRendererComponent(JList<? extends Found> list, Found v, int index, boolean sel, boolean focus) {
+            value = v;
+            selected = sel;
+            hover = hovered(list, index);
+            return this;
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            if (value == null) return;
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            int w = getWidth(), h = getHeight();
+            RoundRectangle2D.Float tile = new RoundRectangle2D.Float(2, 2, w - 4, h - 4, 14, 14);
+            if (selected) {
+                g2.setColor(Theme.ACCENT_SOFT);
+                g2.fill(tile);
+                g2.setColor(Theme.ACCENT_LINE);
+                g2.draw(tile);
+            } else if (hover) {
+                g2.setColor(Theme.SURFACE_2);
+                g2.fill(tile);
+            }
+            new Theme.Glyph(Theme.Glyph.SHARE, 30).paintIcon(this, g2, 12, (h - 30) / 2);
+            g2.setFont(Theme.font(Font.BOLD, 13.5f));
+            g2.setColor(Theme.INK);
+            FontMetrics fm = g2.getFontMetrics();
+            g2.drawString(value.hostname, 54, h / 2 - 3);
+            g2.setFont(Theme.font(Font.PLAIN, 12f));
+            g2.setColor(Theme.INK_SOFT);
+            String sub = value.url.replace("http://", "") + (value.version.isEmpty() ? "" : "  ·  v" + value.version);
+            g2.drawString(sub, 54, h / 2 + fm.getDescent() + 10);
+            if (selected) new Theme.Glyph(Theme.Glyph.CHECK, 16, Theme.ACCENT).paintIcon(this, g2, w - 30, (h - 16) / 2);
+            g2.dispose();
+        }
     }
 
     private static JLabel poweredLabel() {
-        JLabel l = new JLabel("<html>Powered by <a href=''>PrivaHost</a> · v" + VERSION + "</html>");
-        l.setForeground(MUTED);
+        JLabel l = new JLabel("<html>Powered by <span style='color:#4C86FF'>PrivaHost</span> · v" + VERSION + "</html>");
+        l.setForeground(Theme.INK_FAINT);
+        l.setFont(Theme.font(Font.PLAIN, 12f));
         l.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         l.addMouseListener(new MouseAdapter() {
             @Override
@@ -202,6 +346,9 @@ public final class PrivaNASApp {
     /** Balaye le /24 de la machine à la recherche de NAS PrivaNAS (GET /api/auth/status). */
     private void discover() {
         foundModel.clear();
+        scanning = true;
+        if (foundList != null) foundList.repaint();
+        loginStatus.setForeground(Theme.INK_SOFT);
         loginStatus.setText("Recherche des NAS sur le réseau local…");
         new SwingWorker<List<Found>, Found>() {
             @Override
@@ -238,6 +385,8 @@ public final class PrivaNASApp {
 
             @Override
             protected void done() {
+                scanning = false;
+                if (foundList != null) foundList.repaint();
                 try {
                     List<Found> r = get();
                     loginStatus.setText(r.isEmpty() ? "Aucun NAS trouvé : saisis son adresse (ex. 192.168.1.42)." : r.size() + " NAS trouvé(s). Sélectionne-le puis connecte-toi.");
@@ -282,10 +431,13 @@ public final class PrivaNASApp {
         String user = userField.getText().trim();
         char[] pw = passField.getPassword();
         if (url.isEmpty() || user.isEmpty() || pw.length == 0) {
+            loginStatus.setForeground(Theme.WARN);
             loginStatus.setText("Adresse, utilisateur et mot de passe sont obligatoires.");
             return;
         }
         pairBtn.setEnabled(false);
+        pairBtn.setText("Connexion…");
+        loginStatus.setForeground(Theme.INK_SOFT);
         loginStatus.setText("Connexion…");
         new SwingWorker<Conn, Void>() {
             @Override
@@ -304,18 +456,31 @@ public final class PrivaNASApp {
 
             @Override
             protected void done() {
+                char[] smbPw = pw.clone();
                 Arrays.fill(pw, '\0');
                 passField.setText("");
                 pairBtn.setEnabled(true);
+                pairBtn.setText("Connecter");
                 try {
                     conn = get();
                     api.use(conn);
+                    loginStatus.setText(" ");
                     showBrowser();
+                    // Les partages apparaissent comme des disques sur ce PC dès la connexion.
+                    if ("admin".equals(conn.role)) {
+                        Arrays.fill(smbPw, '\0');
+                        SwingUtilities.invokeLater(() -> promptMount(true));
+                    } else {
+                        mountDisks(conn.user, smbPw);
+                    }
+                    return;
                 } catch (ExecutionException e) {
+                    loginStatus.setForeground(Theme.DANGER);
                     loginStatus.setText(message(e.getCause()));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
+                Arrays.fill(smbPw, '\0');
             }
         }.execute();
     }
@@ -328,49 +493,87 @@ public final class PrivaNASApp {
 
     private JComponent buildBrowser() {
         JPanel p = new JPanel(new BorderLayout());
+        p.setBackground(Theme.BG);
 
-        backAct = act("◀  Retour", "Dossier précédent", this::goBack);
-        homeAct = act("⌂  Accueil", "Liste des partages", () -> navigate("/", true));
-        refreshAct = act("⟳  Actualiser", "Recharger le dossier", this::refresh);
-        mkdirAct = act("+  Nouveau dossier", "Créer un dossier ici", this::mkdir);
-        uploadAct = act("⬆  Envoyer", "Envoyer des fichiers ou dossiers dans ce dossier", this::chooseUpload);
-        downloadAct = act("⬇  Télécharger", "Télécharger la sélection dans Téléchargements", this::downloadSelection);
-        openAct = act("Ouvrir", "Ouvrir avec l'application par défaut", this::openSelection);
-        renameAct = act("Renommer", "Renommer l'élément sélectionné", this::renameSelection);
-        deleteAct = act("Supprimer", "Supprimer la sélection", this::deleteSelection);
-        mountAct = act("Monter le partage", "Ouvrir le partage dans l'explorateur (SMB)", this::mountShare);
+        backAct = act("Retour", "Dossier précédent (Retour arrière)", Theme.Glyph.BACK, this::goBack);
+        homeAct = act("Accueil", "Liste des partages", Theme.Glyph.HOME, () -> navigate("/", true));
+        refreshAct = act("Actualiser", "Recharger le dossier (F5)", Theme.Glyph.REFRESH, this::refresh);
+        mkdirAct = act("Nouveau dossier", "Créer un dossier ici", Theme.Glyph.FOLDER_PLUS, this::mkdir);
+        uploadAct = act("Envoyer", "Envoyer des fichiers ou dossiers dans ce dossier", Theme.Glyph.UPLOAD, this::chooseUpload);
+        downloadAct = act("Télécharger", "Télécharger la sélection dans Téléchargements", Theme.Glyph.DOWNLOAD, this::downloadSelection);
+        openAct = act("Ouvrir", "Ouvrir avec l'application par défaut (Entrée)", Theme.Glyph.OPEN, this::openSelection);
+        renameAct = act("Renommer", "Renommer l'élément sélectionné (F2)", Theme.Glyph.RENAME, this::renameSelection);
+        deleteAct = act("Supprimer", "Supprimer la sélection (Suppr)", Theme.Glyph.TRASH, this::deleteSelection);
+        mountAct = act("Disques sur ce PC", "Monter les partages du NAS comme disques sur cet ordinateur", Theme.Glyph.DRIVE, () -> promptMount(false));
 
-        JToolBar tb = new JToolBar();
-        tb.setFloatable(false);
-        tb.setBorder(new EmptyBorder(6, 8, 6, 8));
-        for (Action a : new Action[] { backAct, homeAct, refreshAct }) tb.add(a);
-        tb.addSeparator();
-        for (Action a : new Action[] { mkdirAct, uploadAct, downloadAct, openAct, renameAct, deleteAct }) tb.add(a);
-        tb.addSeparator();
-        tb.add(mountAct);
+        // Barre d'actions (passe à la ligne si la fenêtre est étroite)
+        JPanel actions = new JPanel(new WrapLayout(FlowLayout.LEFT, 6, 4));
+        actions.setOpaque(false);
+        actions.setBorder(new EmptyBorder(-4, -6, -4, 0));
+        actions.add(Theme.iconOnly(Theme.button(backAct, Theme.GHOST)));
+        actions.add(Theme.iconOnly(Theme.button(homeAct, Theme.GHOST)));
+        actions.add(Theme.iconOnly(Theme.button(refreshAct, Theme.GHOST)));
+        actions.add(divider());
+        actions.add(Theme.button(uploadAct, Theme.PRIMARY));
+        actions.add(Theme.button(mkdirAct, Theme.SECONDARY));
+        actions.add(Theme.button(downloadAct, Theme.SECONDARY));
+        actions.add(divider());
+        actions.add(Theme.button(openAct, Theme.SECONDARY));
+        actions.add(Theme.button(renameAct, Theme.SECONDARY));
+        actions.add(Theme.button(deleteAct, Theme.DANGER_BTN));
+        actions.add(divider());
+        actions.add(Theme.button(mountAct, Theme.SECONDARY));
 
-        JPanel top = new JPanel(new BorderLayout());
-        top.add(tb, BorderLayout.NORTH);
-        JPanel pathBar = new JPanel(new BorderLayout());
-        pathBar.setBorder(new EmptyBorder(4, 12, 6, 12));
-        pathLabel.setFont(pathLabel.getFont().deriveFont(Font.BOLD, 14f));
-        nasLabel.setForeground(MUTED);
-        pathBar.add(pathLabel, BorderLayout.WEST);
-        pathBar.add(nasLabel, BorderLayout.EAST);
-        top.add(pathBar, BorderLayout.SOUTH);
-        p.add(top, BorderLayout.NORTH);
+        // En-tête : fil d'Ariane, titre, actions
+        JPanel header = new JPanel();
+        header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
+        header.setOpaque(false);
+        header.setBorder(new EmptyBorder(20, 26, 14, 26));
+        crumbs.setOpaque(false);
+        pathLabel.setFont(Theme.font(Font.BOLD, 24f));
+        pathLabel.setForeground(Theme.INK);
+        for (JComponent c : new JComponent[] { crumbs, pathLabel, actions }) c.setAlignmentX(0);
+        crumbs.setMaximumSize(new Dimension(Integer.MAX_VALUE, 22));
+        actions.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
+        header.add(crumbs);
+        header.add(Box.createVerticalStrut(4));
+        header.add(pathLabel);
+        header.add(Box.createVerticalStrut(14));
+        header.add(actions);
 
-        table.setRowHeight(26);
-        table.setShowVerticalLines(false);
+        table.setRowHeight(30);
+        table.setShowGrid(false);
+        table.setIntercellSpacing(new Dimension(0, 0));
         table.setAutoCreateRowSorter(true);
         table.setFillsViewportHeight(true);
+        table.setBackground(Theme.SURFACE);
+        table.setForeground(Theme.INK);
+        table.setSelectionBackground(Theme.SELECTION);
+        table.setSelectionForeground(Theme.INK);
+        table.setFont(Theme.font(Font.PLAIN, 13f));
         table.getColumnModel().getColumn(0).setPreferredWidth(460);
         table.getColumnModel().getColumn(1).setPreferredWidth(110);
         table.getColumnModel().getColumn(2).setPreferredWidth(170);
         table.getColumnModel().getColumn(0).setCellRenderer(new NameRenderer());
-        DefaultTableCellRenderer right = new DefaultTableCellRenderer();
-        right.setHorizontalAlignment(SwingConstants.RIGHT);
-        table.getColumnModel().getColumn(1).setCellRenderer(right);
+        table.getColumnModel().getColumn(1).setCellRenderer(new TextRenderer(SwingConstants.RIGHT));
+        table.getColumnModel().getColumn(2).setCellRenderer(new TextRenderer(SwingConstants.LEFT));
+        JTableHeader th = table.getTableHeader();
+        th.setDefaultRenderer(new HeaderRenderer());
+        th.setBackground(Theme.SURFACE);
+        th.setReorderingAllowed(false);
+        MouseAdapter hover = new MouseAdapter() {
+            @Override
+            public void mouseMoved(MouseEvent e) {
+                setHoverRow(table.rowAtPoint(e.getPoint()));
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                setHoverRow(-1);
+            }
+        };
+        table.addMouseMotionListener(hover);
+        table.addMouseListener(hover);
         table.addMouseListener(new MouseAdapter() {
             @Override
             public void mouseClicked(MouseEvent e) {
@@ -432,31 +635,214 @@ public final class PrivaNASApp {
             }
         };
         table.setTransferHandler(dnd);
-        JScrollPane sp = new JScrollPane(table);
+        JScrollPane sp = Theme.scroll(table, Theme.SURFACE);
         sp.setTransferHandler(dnd);
-        p.add(sp, BorderLayout.CENTER);
+        Theme.Card tableCard = new Theme.Card(new BorderLayout(), Theme.SURFACE, Theme.LINE, 14);
+        tableCard.setBorder(new EmptyBorder(6, 6, 6, 6));
+        tableCard.add(sp);
+        JPanel center = new JPanel(new BorderLayout());
+        center.setOpaque(false);
+        center.setBorder(new EmptyBorder(0, 26, 0, 26));
+        center.add(tableCard);
 
+        // Bas : transferts en cours + barre d'état
         JPanel bottom = new JPanel(new BorderLayout());
+        bottom.setOpaque(false);
         transfersPanel.setLayout(new BoxLayout(transfersPanel, BoxLayout.Y_AXIS));
+        transfersPanel.setOpaque(false);
+        transfersPanel.setBorder(new EmptyBorder(8, 28, 0, 28));
         bottom.add(transfersPanel, BorderLayout.NORTH);
         JPanel status = new JPanel(new BorderLayout());
-        status.setBorder(new EmptyBorder(4, 12, 6, 12));
-        statusLabel.setForeground(MUTED);
+        status.setOpaque(false);
+        status.setBorder(new EmptyBorder(10, 28, 12, 28));
+        statusLabel.setForeground(Theme.INK_SOFT);
+        statusLabel.setFont(Theme.font(Font.PLAIN, 12.5f));
+        statusLabel.setIcon(Theme.dot(Theme.OK, 9));
+        statusLabel.setIconTextGap(8);
         status.add(statusLabel, BorderLayout.WEST);
         status.add(poweredLabel(), BorderLayout.EAST);
         bottom.add(status, BorderLayout.SOUTH);
-        p.add(bottom, BorderLayout.SOUTH);
+
+        JPanel main = new JPanel(new BorderLayout());
+        main.setOpaque(false);
+        main.add(header, BorderLayout.NORTH);
+        main.add(center, BorderLayout.CENTER);
+        main.add(bottom, BorderLayout.SOUTH);
+
+        p.add(buildSidebar(), BorderLayout.WEST);
+        p.add(main, BorderLayout.CENTER);
         return p;
+    }
+
+    /** Barre latérale : marque, NAS connecté, partages, disques sur ce PC, interface web, déconnexion. */
+    private JComponent buildSidebar() {
+        JPanel side = new JPanel(new BorderLayout(0, 8)) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected void paintComponent(Graphics g) {
+                g.setColor(Theme.SURFACE);
+                g.fillRect(0, 0, getWidth(), getHeight());
+                g.setColor(Theme.LINE);
+                g.fillRect(getWidth() - 1, 0, 1, getHeight());
+            }
+        };
+        side.setPreferredSize(new Dimension(252, 0));
+        side.setBorder(new EmptyBorder(20, 14, 14, 15));
+
+        // Haut : marque + carte du NAS
+        JPanel top = new JPanel();
+        top.setOpaque(false);
+        top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
+        JComponent brand = Theme.brand(19);
+        brand.setBorder(new EmptyBorder(0, 8, 0, 0));
+        Theme.Card nasCard = new Theme.Card(new GridBagLayout(), Theme.SURFACE_2, Theme.LINE, 10);
+        nasCard.setBorder(new EmptyBorder(10, 12, 10, 12));
+        nasLabel.setFont(Theme.font(Font.BOLD, 13.5f));
+        nasLabel.setForeground(Theme.INK);
+        nasLabel.setIcon(Theme.dot(Theme.OK, 10));
+        nasLabel.setIconTextGap(8);
+        userLabel.setFont(Theme.font(Font.PLAIN, 12f));
+        userLabel.setForeground(Theme.INK_SOFT);
+        urlLabel.setFont(Theme.font(Font.PLAIN, 12f));
+        urlLabel.setForeground(Theme.INK_FAINT);
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridx = 0;
+        gc.weightx = 1;
+        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.gridy = 0;
+        nasCard.add(nasLabel, gc);
+        gc.gridy = 1;
+        gc.insets = new Insets(4, 18, 0, 0);
+        nasCard.add(userLabel, gc);
+        gc.gridy = 2;
+        gc.insets = new Insets(1, 18, 0, 0);
+        nasCard.add(urlLabel, gc);
+        JLabel sharesTitle = Theme.section("Partages");
+        for (JComponent c : new JComponent[] { brand, nasCard, sharesTitle }) c.setAlignmentX(0);
+        nasCard.setMaximumSize(new Dimension(Integer.MAX_VALUE, nasCard.getPreferredSize().height));
+        top.add(brand);
+        top.add(Box.createVerticalStrut(18));
+        top.add(nasCard);
+        top.add(Box.createVerticalStrut(20));
+        top.add(sharesTitle);
+
+        // Milieu : partages cliquables
+        sharesList.setBackground(Theme.SURFACE);
+        sharesList.setFixedCellHeight(36);
+        sharesList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        sharesList.setCellRenderer(new ShareRenderer());
+        installListHover(sharesList);
+        sharesList.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                if (!SwingUtilities.isLeftMouseButton(e)) return;
+                int i = sharesList.locationToIndex(e.getPoint());
+                if (i >= 0 && sharesList.getCellBounds(i, i).contains(e.getPoint())) openShare(sharesModel.get(i));
+            }
+        });
+        sharesList.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "ouvrirPartage");
+        sharesList.getActionMap().put("ouvrirPartage", new AbstractAction() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                Item it = sharesList.getSelectedValue();
+                if (it != null) openShare(it);
+            }
+        });
+        JScrollPane shareScroll = Theme.scroll(sharesList, Theme.SURFACE);
+        shareScroll.setBorder(new EmptyBorder(6, 0, 0, 0));
+
+        // Bas : disques montés sur ce PC + liens
+        JPanel bottom = new JPanel();
+        bottom.setOpaque(false);
+        bottom.setLayout(new BoxLayout(bottom, BoxLayout.Y_AXIS));
+        JLabel disksTitle = Theme.section("Disques sur ce PC");
+        disksBox.setLayout(new BoxLayout(disksBox, BoxLayout.Y_AXIS));
+        disksBox.setOpaque(false);
+        disksBox.setBorder(new EmptyBorder(6, 0, 0, 0));
+        JSeparator sep = new JSeparator();
+        JButton web = Theme.button("Interface web", new Theme.Glyph(Theme.Glyph.GLOBE, 16), Theme.GHOST);
+        web.setToolTipText("Ouvrir l'interface web du NAS dans le navigateur");
+        web.addActionListener(e -> {
+            if (conn != null) openUri(conn.url);
+        });
+        JButton logout = Theme.button("Déconnecter", new Theme.Glyph(Theme.Glyph.LOGOUT, 16), Theme.GHOST);
+        logout.setToolTipText("Déconnecter cet ordinateur du NAS (révoque son jeton)");
+        logout.addActionListener(e -> forget());
+        for (JComponent c : new JComponent[] { disksTitle, disksBox, sep, web, logout }) c.setAlignmentX(0);
+        for (JButton b : new JButton[] { web, logout }) {
+            b.setHorizontalAlignment(SwingConstants.LEFT);
+            b.setBorder(new EmptyBorder(8, 10, 8, 10));
+            b.setMaximumSize(new Dimension(Integer.MAX_VALUE, b.getPreferredSize().height));
+        }
+        sep.setMaximumSize(new Dimension(Integer.MAX_VALUE, 9));
+        bottom.add(disksTitle);
+        bottom.add(disksBox);
+        bottom.add(Box.createVerticalStrut(12));
+        bottom.add(sep);
+        bottom.add(Box.createVerticalStrut(6));
+        bottom.add(web);
+        bottom.add(Box.createVerticalStrut(2));
+        bottom.add(logout);
+
+        side.add(top, BorderLayout.NORTH);
+        side.add(shareScroll, BorderLayout.CENTER);
+        side.add(bottom, BorderLayout.SOUTH);
+        return side;
+    }
+
+    /**
+     * Panneau « Disques sur ce PC » de la barre latérale (BoxLayout vertical, transparent, vide
+     * au départ) : y ajouter les lecteurs montés, puis revalidate() / repaint().
+     */
+    JPanel diskPanel() {
+        return disksBox;
+    }
+
+    private static JComponent divider() {
+        JComponent d = new JComponent() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected void paintComponent(Graphics g) {
+                g.setColor(Theme.LINE_STRONG);
+                g.fillRect(getWidth() / 2, 7, 1, getHeight() - 14);
+            }
+        };
+        d.setPreferredSize(new Dimension(9, 34));
+        return d;
+    }
+
+    private void setHoverRow(int r) {
+        Object old = table.getClientProperty("privanas.hoverRow");
+        if (Integer.valueOf(r).equals(old)) return;
+        table.putClientProperty("privanas.hoverRow", r);
+        table.repaint();
+    }
+
+    private void openShare(Item it) {
+        String target = "/".equals(it.name) ? "/" : "/" + it.name;
+        if (!target.equals(cwd)) navigate(target, true);
     }
 
     private static Action act(String name, String tip, Runnable r) {
         Action a = new AbstractAction(name) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public void actionPerformed(ActionEvent e) {
                 if (isEnabled()) r.run();
             }
         };
         a.putValue(Action.SHORT_DESCRIPTION, tip);
+        return a;
+    }
+
+    private static Action act(String name, String tip, int glyph, Runnable r) {
+        Action a = act(name, tip, r);
+        a.putValue(Action.SMALL_ICON, new Theme.Glyph(glyph, 16));
         return a;
     }
 
@@ -494,17 +880,22 @@ public final class PrivaNASApp {
 
     private void showBrowser() {
         if (frame.getJMenuBar() == null) frame.setJMenuBar(buildMenuBar());
-        nasLabel.setText(conn.hostname + " · " + conn.user + ("admin".equals(conn.role) ? " (administrateur)" : "") + " · " + conn.url);
+        nasLabel.setText(conn.hostname);
+        userLabel.setText(conn.user + ("admin".equals(conn.role) ? " · administrateur" : ""));
+        urlLabel.setText(conn.url.replaceFirst("^https?://", ""));
+        urlLabel.setToolTipText(conn.url);
         frame.setTitle("PrivaNAS — " + conn.hostname);
         cards.show(root, "browser");
         history.clear();
         navigate("/", false);
+        refreshDisks();
     }
 
     private void navigate(String path, boolean remember) {
         if (remember && !path.equals(cwd)) history.push(cwd);
         String target = path;
         status("Chargement…");
+        loading = true;
         new SwingWorker<Map<?, ?>, Void>() {
             @Override
             protected Map<?, ?> doInBackground() throws Exception {
@@ -513,6 +904,8 @@ public final class PrivaNASApp {
 
             @Override
             protected void done() {
+                loading = false;
+                table.repaint();
                 try {
                     Map<?, ?> v = get();
                     cwd = target;
@@ -524,11 +917,13 @@ public final class PrivaNASApp {
                     }
                     items.sort((a, b) -> a.dir != b.dir ? (a.dir ? -1 : 1) : a.label().compareToIgnoreCase(b.label()));
                     model.set(items);
-                    pathLabel.setText("/".equals(cwd) ? "Partages" : displayPath(cwd));
+                    if ("/".equals(target)) rebuildShares(items);
+                    updateLocation();
                     long files = items.stream().filter(i -> !i.dir).count();
                     status(items.size() + " élément(s)" + (files > 0 ? " · " + files + " fichier(s)" : "") + (cwdWritable || "/".equals(cwd) ? "" : " · lecture seule"));
                     updateActions();
                 } catch (ExecutionException e) {
+                    syncShareSelection();
                     handleError(e.getCause());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -539,6 +934,103 @@ public final class PrivaNASApp {
 
     private static String displayPath(String p) {
         return p.replaceFirst("^/~homes", "/Dossiers personnels").replaceFirst("^/~", "/Mon dossier");
+    }
+
+    /* ---------- Barre latérale et fil d'Ariane ---------- */
+
+    private void rebuildShares(List<Item> rootItems) {
+        sharesModel.clear();
+        shareLabels.clear();
+        Item all = new Item();
+        all.name = "/";
+        all.label = "Tous les partages";
+        all.dir = true;
+        sharesModel.addElement(all);
+        for (Item it : rootItems) {
+            if (!it.dir) continue;
+            sharesModel.addElement(it);
+            shareLabels.put(it.name, it.label());
+        }
+    }
+
+    private void syncShareSelection() {
+        String first = "/".equals(cwd) ? "/" : cwd.substring(1).split("/")[0];
+        for (int i = 0; i < sharesModel.size(); i++) {
+            if (sharesModel.get(i).name.equals(first)) {
+                sharesList.setSelectedIndex(i);
+                sharesList.ensureIndexIsVisible(i);
+                return;
+            }
+        }
+        sharesList.clearSelection();
+    }
+
+    private String shareLabel(String name) {
+        String l = shareLabels.get(name);
+        if (l != null) return l;
+        return "~".equals(name) ? "Mon dossier" : "~homes".equals(name) ? "Dossiers personnels" : name;
+    }
+
+    /** Met à jour le titre, le fil d'Ariane cliquable et la sélection de la barre latérale. */
+    private void updateLocation() {
+        List<String[]> segs = new ArrayList<>(); // {libellé, chemin}
+        if (!"/".equals(cwd)) {
+            StringBuilder acc = new StringBuilder();
+            for (String part : cwd.substring(1).split("/")) {
+                if (part.isEmpty()) continue;
+                acc.append('/').append(part);
+                segs.add(new String[] { segs.isEmpty() ? shareLabel(part) : part, acc.toString() });
+            }
+        }
+        pathLabel.setText(segs.isEmpty() ? "Partages" : segs.get(segs.size() - 1)[0]);
+        pathLabel.setToolTipText(displayPath(cwd));
+        crumbs.removeAll();
+        crumbs.add(crumb("Partages", "/", segs.isEmpty()));
+        int n = segs.size();
+        for (int i = 0; i < n; i++) {
+            if (n > 4 && i > 0 && i < n - 3) {
+                if (i == 1) {
+                    crumbs.add(crumbSeparator());
+                    crumbs.add(Theme.label("…", Theme.INK_FAINT, Font.PLAIN, 12.5f));
+                }
+                continue;
+            }
+            crumbs.add(crumbSeparator());
+            crumbs.add(crumb(segs.get(i)[0], segs.get(i)[1], i == n - 1));
+        }
+        crumbs.revalidate();
+        crumbs.repaint();
+        syncShareSelection();
+    }
+
+    private static JLabel crumbSeparator() {
+        JLabel l = new JLabel(new Theme.Glyph(Theme.Glyph.CHEVRON_RIGHT, 12, Theme.INK_FAINT));
+        l.setBorder(new EmptyBorder(0, 5, 0, 5));
+        return l;
+    }
+
+    private JLabel crumb(String label, String path, boolean current) {
+        JLabel l = Theme.label(label, current ? Theme.INK : Theme.INK_SOFT, current ? Font.BOLD : Font.PLAIN, 12.5f);
+        if (current) return l;
+        l.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        l.setToolTipText(displayPath(path));
+        l.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                navigate(path, true);
+            }
+
+            @Override
+            public void mouseEntered(MouseEvent e) {
+                l.setForeground(Theme.ACCENT_HOVER);
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                l.setForeground(Theme.INK_SOFT);
+            }
+        });
+        return l;
     }
 
     private void refresh() {
@@ -579,7 +1071,7 @@ public final class PrivaNASApp {
         openAct.setEnabled(sel.size() == 1);
         renameAct.setEnabled(sel.size() == 1 && cwdWritable);
         deleteAct.setEnabled(!sel.isEmpty() && cwdWritable);
-        mountAct.setEnabled(shareForMount() != null);
+        mountAct.setEnabled(conn != null && !mounting);
     }
 
     /* ---------- Actions ---------- */
@@ -763,55 +1255,224 @@ public final class PrivaNASApp {
         }, "Supprimé");
     }
 
-    /** Partage SMB correspondant au dossier courant ou à la sélection (à la racine). */
-    private Item shareForMount() {
-        if ("/".equals(cwd)) {
-            List<Item> sel = selection();
-            if (sel.size() == 1 && sel.get(0).smbName != null) return sel.get(0);
-            return null;
-        }
-        String first = cwd.substring(1).split("/")[0];
-        Item fake = new Item();
-        fake.name = first;
-        fake.smbName = first.startsWith("~") ? ("~homes".equals(first) ? null : conn.user) : first;
-        return fake.smbName == null ? null : fake;
+    /* ---------- Disques sur ce PC (partages SMB montés) ---------- */
+
+    private volatile boolean mounting = false;
+    private volatile List<DiskMounter.Result> disks = new ArrayList<>();
+
+    private static java.util.prefs.Preferences prefs() {
+        return java.util.prefs.Preferences.userNodeForPackage(PrivaNASApp.class);
     }
 
-    private void mountShare() {
-        Item share = shareForMount();
-        if (share == null) return;
-        String host = URI.create(conn.url).getHost();
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        try {
-            if (os.contains("win")) {
-                // L'Explorateur demande lui-même les identifiants : aucun mot de passe sur une ligne de commande.
-                new ProcessBuilder("explorer.exe", "\\\\" + host + "\\" + share.smbName).start();
-                status("Ouverture de \\\\" + host + "\\" + share.smbName + " (clic droit → Connecter un lecteur réseau pour une lettre fixe)");
-            } else {
-                String url = "smb://" + enc(conn.user) + "@" + host + "/" + enc(share.smbName);
-                if (os.contains("mac")) {
-                    new ProcessBuilder("open", url).start();
-                } else {
-                    openUri(url);
-                }
-                status("Ouverture de " + url);
+    /** Compte NAS (Samba) utilisé pour les disques : le compte connecté, ou celui choisi par l'admin. */
+    private String smbUser() {
+        if (conn == null) return null;
+        if (!"admin".equals(conn.role)) return conn.user;
+        String u = prefs().get("smbUser." + hostOf(conn), "");
+        return u.isEmpty() ? null : u;
+    }
+
+    private static String hostOf(Conn c) {
+        return URI.create(c.url).getHost();
+    }
+
+    /** Partages SMB accessibles, d'après la racine du NAS (bloquant, hors EDT). */
+    private List<DiskMounter.Share> smbShares(String smbUser) throws IOException {
+        List<DiskMounter.Share> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        Object es = api.list("/").get("entries");
+        if (es instanceof List) {
+            for (Object o : (List<?>) es) {
+                if (!(o instanceof Map)) continue;
+                Item it = Item.of((Map<?, ?>) o);
+                if (it.smbName == null) continue;
+                String label = it.name.startsWith("~") ? "Mon dossier" : it.label();
+                if (seen.add(it.smbName)) out.add(new DiskMounter.Share(it.smbName, label));
             }
-        } catch (Exception e) {
-            error("Impossible d'ouvrir le partage : " + message(e));
         }
+        // L'admin voit « Dossiers personnels » sans partage SMB : on ajoute le dossier du compte choisi.
+        if (smbUser != null && seen.add(smbUser)) out.add(0, new DiskMounter.Share(smbUser, "Mon dossier"));
+        return out;
+    }
+
+    /** Monte tous les partages en arrière-plan. Le tableau du mot de passe est effacé ensuite. */
+    private void mountDisks(String smbUser, char[] pw) {
+        if (conn == null || mounting) {
+            Arrays.fill(pw, '\0');
+            return;
+        }
+        mounting = true;
+        updateActions();
+        renderDisks("Montage des disques…");
+        String host = hostOf(conn);
+        new SwingWorker<List<DiskMounter.Result>, Void>() {
+            @Override
+            protected List<DiskMounter.Result> doInBackground() throws Exception {
+                try {
+                    List<DiskMounter.Share> shares = smbShares(smbUser);
+                    if (shares.isEmpty()) return new ArrayList<>();
+                    return DiskMounter.mountAll(host, smbUser, pw, shares);
+                } finally {
+                    Arrays.fill(pw, '\0');
+                }
+            }
+
+            @Override
+            protected void done() {
+                mounting = false;
+                try {
+                    List<DiskMounter.Result> res = get();
+                    disks = res;
+                    long ok = res.stream().filter(r -> r.ok).count();
+                    if (ok > 0 && "admin".equals(conn == null ? "" : conn.role)) prefs().put("smbUser." + host, smbUser);
+                    renderDisks(null);
+                    if (res.isEmpty()) {
+                        status("Aucun partage réseau (SMB) à monter pour ce compte");
+                    } else if (ok == res.size()) {
+                        status(ok + " disque(s) monté(s) sur ce PC");
+                    } else {
+                        StringBuilder b = new StringBuilder();
+                        for (DiskMounter.Result r : res) if (!r.ok) b.append("• ").append(r.share.label).append(" : ").append(r.error).append('\n');
+                        status(ok + " disque(s) monté(s), " + (res.size() - ok) + " en échec");
+                        error("Certains partages n'ont pas pu être montés comme disques :\n" + b);
+                    }
+                } catch (ExecutionException e) {
+                    renderDisks(null);
+                    if (e.getCause() instanceof SessionException) handleError(e.getCause());
+                    else error("Montage des disques impossible : " + message(e.getCause()));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    updateActions();
+                }
+            }
+        }.execute();
+    }
+
+    /** État des disques au démarrage (déjà montés ou non). */
+    private void refreshDisks() {
+        if (conn == null) return;
+        String user = smbUser();
+        if (user == null) {
+            disks = new ArrayList<>();
+            renderDisks(null);
+            return;
+        }
+        String host = hostOf(conn);
+        new SwingWorker<List<DiskMounter.Result>, Void>() {
+            @Override
+            protected List<DiskMounter.Result> doInBackground() throws Exception {
+                return DiskMounter.mounted(host, smbShares(user));
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    if (!mounting) disks = get();
+                } catch (Exception e) {
+                    // NAS injoignable : la navigation affichera l'erreur
+                }
+                if (!mounting) renderDisks(null);
+            }
+        }.execute();
+    }
+
+    /** Demande le compte NAS (et son mot de passe) pour monter les disques. */
+    private void promptMount(boolean afterLogin) {
+        if (conn == null || mounting) return;
+        boolean admin = "admin".equals(conn.role);
+        JTextField u = new JTextField(admin ? str(smbUser(), "") : conn.user, 18);
+        u.setEditable(admin);
+        JPasswordField p = new JPasswordField(18);
+        JPanel form = new JPanel(new GridLayout(0, 1, 0, 6));
+        form.add(Theme.label(admin
+                ? "<html>Le compte administrateur n'a pas d'accès réseau aux partages.<br>Indique un <b>utilisateur NAS</b> pour voir ses partages comme disques sur ce PC.</html>"
+                : "<html>Mot de passe de <b>" + conn.user + "</b> pour monter tes partages comme disques sur ce PC.</html>", Theme.INK_SOFT, Font.PLAIN, 12.5f));
+        form.add(fieldLabel("Utilisateur NAS"));
+        form.add(u);
+        form.add(fieldLabel("Mot de passe"));
+        form.add(p);
+        SwingUtilities.invokeLater(() -> (admin && u.getText().isEmpty() ? u : p).requestFocusInWindow());
+        Object[] opts = { "Monter les disques", afterLogin ? "Plus tard" : "Annuler" };
+        int r = JOptionPane.showOptionDialog(frame, form, "Disques sur ce PC", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE,
+                new Theme.Glyph(Theme.Glyph.DRIVE, 32, Theme.ACCENT), opts, opts[0]);
+        char[] pw = p.getPassword();
+        p.setText("");
+        String user = u.getText().trim();
+        if (r != 0 || user.isEmpty() || pw.length == 0) {
+            Arrays.fill(pw, '\0');
+            return;
+        }
+        mountDisks(user, pw);
+    }
+
+    /** Remplit la zone « Disques sur ce PC » de la barre latérale. */
+    private void renderDisks(String busy) {
+        disksBox.removeAll();
+        if (busy != null) {
+            JLabel l = Theme.label(busy, Theme.INK_SOFT, Font.PLAIN, 12.5f);
+            l.setIcon(Theme.dot(Theme.WARN, 9));
+            l.setIconTextGap(8);
+            l.setBorder(new EmptyBorder(6, 10, 6, 10));
+            l.setAlignmentX(0);
+            disksBox.add(l);
+        } else {
+            boolean any = false;
+            for (DiskMounter.Result d : disks) {
+                if (!d.ok) continue;
+                any = true;
+                String where = d.where == null ? "" : d.where.replaceAll("^.*[/\\\\](?=[^/\\\\]+$)", "");
+                JButton b = Theme.button(where.isEmpty() ? d.share.label : where + "  " + d.share.label, new Theme.Glyph(Theme.Glyph.DRIVE, 16, Theme.OK), Theme.GHOST);
+                b.setToolTipText("Ouvrir " + (d.where == null ? d.share.label : d.where) + " dans l'explorateur");
+                b.addActionListener(e -> DiskMounter.open(d));
+                diskRow(b);
+            }
+            if (!any) {
+                JLabel l = Theme.label("Aucun disque monté", Theme.INK_FAINT, Font.PLAIN, 12.5f);
+                l.setBorder(new EmptyBorder(4, 10, 6, 10));
+                l.setAlignmentX(0);
+                disksBox.add(l);
+            }
+            JButton m = Theme.small(Theme.button(any ? "Remonter les disques" : "Monter les disques", new Theme.Glyph(Theme.Glyph.PLUS, 14), any ? Theme.GHOST : Theme.SECONDARY));
+            m.addActionListener(e -> promptMount(false));
+            diskRow(m);
+        }
+        disksBox.revalidate();
+        disksBox.repaint();
+    }
+
+    private void diskRow(JButton b) {
+        b.setHorizontalAlignment(SwingConstants.LEFT);
+        b.setAlignmentX(0);
+        b.setMaximumSize(new Dimension(Integer.MAX_VALUE, b.getPreferredSize().height));
+        disksBox.add(b);
+        disksBox.add(Box.createVerticalStrut(2));
     }
 
     private void forget() {
-        int r = JOptionPane.showConfirmDialog(frame, "Déconnecter cet ordinateur du NAS ?\nSon jeton d'accès sera révoqué.", "Déconnecter", JOptionPane.YES_NO_OPTION);
+        int r = JOptionPane.showConfirmDialog(frame, "Déconnecter cet ordinateur du NAS ?\nSon jeton d'accès sera révoqué et les disques du NAS retirés de ce PC.", "Déconnecter", JOptionPane.YES_NO_OPTION);
         if (r != JOptionPane.YES_OPTION) return;
         Conn c = conn;
+        List<DiskMounter.Share> mountedShares = new ArrayList<>();
+        for (DiskMounter.Result d : disks) mountedShares.add(d.share);
+        disks = new ArrayList<>();
+        renderDisks(null);
         new Thread(() -> {
             try {
-                api.revoke();
+                if (c != null && !mountedShares.isEmpty()) DiskMounter.unmountAll(hostOf(c), mountedShares);
+            } catch (Exception ignored) {
+                // déjà démontés
+            }
+            try {
+                // API dédiée : l'appli repasse tout de suite à l'écran de connexion (api.use(null)).
+                Api a = new Api();
+                a.use(c);
+                if (c != null) a.revoke();
             } catch (Exception ignored) {
                 // NAS injoignable ou jeton déjà révoqué
             }
         }).start();
+        if (c != null) prefs().remove("smbUser." + hostOf(c));
         Conn.delete();
         conn = null;
         api.use(null);
@@ -1029,15 +1690,172 @@ public final class PrivaNASApp {
         }
     }
 
-    static final class NameRenderer extends DefaultTableCellRenderer {
+    /** Cellule de base du tableau : fond sombre, survol de ligne, sélection accent, marges. */
+    static class RowRenderer extends DefaultTableCellRenderer {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean focus, int r, int c) {
+            super.getTableCellRendererComponent(t, v, sel, false, r, c);
+            boolean hover = Integer.valueOf(r).equals(t.getClientProperty("privanas.hoverRow"));
+            setBackground(sel ? Theme.SELECTION : hover ? Theme.SURFACE_2 : Theme.SURFACE);
+            setForeground(Theme.INK);
+            setFont(Theme.font(Font.PLAIN, 13f));
+            setIcon(null);
+            setBorder(new EmptyBorder(0, 14, 0, 14));
+            return this;
+        }
+    }
+
+    static final class NameRenderer extends RowRenderer {
+        private static final long serialVersionUID = 1L;
+
         @Override
         public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean focus, int r, int c) {
             Item i = (Item) v;
             super.getTableCellRendererComponent(t, i.label(), sel, focus, r, c);
-            setIcon(UIManager.getIcon(i.dir ? "FileView.directoryIcon" : "FileView.fileIcon"));
-            setIconTextGap(8);
-            setFont(getFont().deriveFont(i.share ? Font.BOLD : Font.PLAIN));
+            int g = i.share ? Theme.Glyph.SHARE : i.dir ? Theme.Glyph.FOLDER : Theme.Glyph.FILE;
+            setIcon(new Theme.Glyph(g, 18, i.dir ? Theme.ACCENT : Theme.INK_SOFT));
+            setIconTextGap(10);
+            setFont(Theme.font(i.share ? Font.BOLD : Font.PLAIN, 13f));
             return this;
+        }
+    }
+
+    static final class TextRenderer extends RowRenderer {
+        private static final long serialVersionUID = 1L;
+        private final int align;
+
+        TextRenderer(int align) {
+            this.align = align;
+        }
+
+        @Override
+        public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean focus, int r, int c) {
+            super.getTableCellRendererComponent(t, v, sel, focus, r, c);
+            setHorizontalAlignment(align);
+            setForeground(Theme.INK_SOFT);
+            setFont(Theme.font(Font.PLAIN, 12.5f));
+            return this;
+        }
+    }
+
+    /** En-tête du tableau : petites capitales discrètes, filet en bas. */
+    static final class HeaderRenderer extends DefaultTableCellRenderer {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean focus, int r, int c) {
+            super.getTableCellRendererComponent(t, v == null ? "" : v.toString().toUpperCase(Locale.ROOT), false, false, r, c);
+            setOpaque(true);
+            setBackground(Theme.SURFACE);
+            setForeground(Theme.INK_FAINT);
+            setFont(Theme.font(Font.BOLD, 11f));
+            setHorizontalAlignment(c == 1 ? SwingConstants.RIGHT : SwingConstants.LEFT);
+            setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, Theme.LINE), new EmptyBorder(9, 14, 9, 14)));
+            return this;
+        }
+    }
+
+    /** Ligne de la liste des partages de la barre latérale. */
+    static final class ShareRenderer extends JComponent implements ListCellRenderer<Item> {
+        private static final long serialVersionUID = 1L;
+        private transient Item value;
+        private boolean selected;
+        private boolean hover;
+
+        @Override
+        public Component getListCellRendererComponent(JList<? extends Item> list, Item v, int index, boolean sel, boolean focus) {
+            value = v;
+            selected = sel;
+            hover = hovered(list, index);
+            return this;
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            if (value == null) return;
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            int w = getWidth(), h = getHeight();
+            RoundRectangle2D.Float tile = new RoundRectangle2D.Float(1, 2, w - 2, h - 4, 10, 10);
+            if (selected) {
+                g2.setColor(Theme.ACCENT_SOFT);
+                g2.fill(tile);
+                g2.setColor(Theme.ACCENT);
+                g2.fillRoundRect(1, 9, 3, h - 18, 3, 3);
+            } else if (hover) {
+                g2.setColor(Theme.SURFACE_2);
+                g2.fill(tile);
+            }
+            int glyph = "/".equals(value.name) ? Theme.Glyph.SERVER : value.name.startsWith("~") ? Theme.Glyph.HOME : Theme.Glyph.SHARE;
+            new Theme.Glyph(glyph, 16, selected ? Theme.ACCENT : Theme.INK_SOFT).paintIcon(this, g2, 12, (h - 16) / 2);
+            g2.setFont(Theme.font(selected ? Font.BOLD : Font.PLAIN, 13f));
+            g2.setColor(selected ? Theme.INK : Theme.INK_SOFT);
+            FontMetrics fm = g2.getFontMetrics();
+            String text = value.label();
+            int max = w - 44;
+            if (fm.stringWidth(text) > max) {
+                while (text.length() > 1 && fm.stringWidth(text + "…") > max) text = text.substring(0, text.length() - 1);
+                text += "…";
+            }
+            g2.drawString(text, 38, (h + fm.getAscent() - fm.getDescent()) / 2);
+            g2.dispose();
+        }
+    }
+
+    /** FlowLayout qui passe à la ligne et calcule sa hauteur en conséquence. */
+    static final class WrapLayout extends FlowLayout {
+        private static final long serialVersionUID = 1L;
+
+        WrapLayout(int align, int hgap, int vgap) {
+            super(align, hgap, vgap);
+        }
+
+        @Override
+        public Dimension preferredLayoutSize(Container target) {
+            return layoutSize(target, true);
+        }
+
+        @Override
+        public Dimension minimumLayoutSize(Container target) {
+            Dimension d = layoutSize(target, false);
+            d.width -= getHgap() + 1;
+            return d;
+        }
+
+        private Dimension layoutSize(Container target, boolean preferred) {
+            synchronized (target.getTreeLock()) {
+                Container sized = target;
+                while (sized.getSize().width == 0 && sized.getParent() != null) sized = sized.getParent();
+                int targetWidth = sized.getSize().width;
+                if (targetWidth == 0) targetWidth = Integer.MAX_VALUE;
+                Insets in = target.getInsets();
+                int maxWidth = targetWidth - (in.left + in.right + getHgap() * 2);
+                Dimension dim = new Dimension(0, 0);
+                int rowW = 0, rowH = 0;
+                for (Component m : target.getComponents()) {
+                    if (!m.isVisible()) continue;
+                    Dimension d = preferred ? m.getPreferredSize() : m.getMinimumSize();
+                    if (rowW + d.width > maxWidth) {
+                        dim.width = Math.max(dim.width, rowW);
+                        dim.height += rowH + getVgap();
+                        rowW = 0;
+                        rowH = 0;
+                    }
+                    if (rowW != 0) rowW += getHgap();
+                    rowW += d.width;
+                    rowH = Math.max(rowH, d.height);
+                }
+                dim.width = Math.max(dim.width, rowW);
+                dim.height += rowH;
+                dim.width += in.left + in.right + getHgap() * 2;
+                dim.height += in.top + in.bottom + getVgap() * 2;
+                Container sp = SwingUtilities.getAncestorOfClass(JScrollPane.class, target);
+                if (sp != null && target.isValid()) dim.width -= getHgap() + 1;
+                return dim;
+            }
         }
     }
 
