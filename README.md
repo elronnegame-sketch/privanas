@@ -218,7 +218,7 @@ PrivaNAS ouvre le partage NFS `proxmox-backup` aux nœuds, ajoute le stockage `p
 
 ![Connexion à PrivaNAS](client-java/docs/connexion.png)
 
-Télécharge **`PrivaNAS.jar`** dans les [Releases](https://github.com/elronnegame-sketch/privanas/releases) et double-clique dessus. C'est le même fichier sur tous les systèmes. Il faut **Java 11 ou plus récent** ([Adoptium Temurin](https://adoptium.net), gratuit).
+Télécharge **`PrivaNAS.jar`** dans les [Releases](https://github.com/elronnegame-sketch/privanas/releases) et double-clique dessus. C'est le même fichier sur tous les systèmes. Il faut **Java 11 ou plus récent** ([Adoptium Temurin](https://adoptium.net), gratuit). Si le double-clic ouvre un vieux Java 8 (fréquent sous Windows), l'appli trouve toute seule le Java récent installé et se relance avec.
 
 Version actuelle : **1.1.0** (voir le [journal des modifications](client-java/CHANGELOG.md)).
 

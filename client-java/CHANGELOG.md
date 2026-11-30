@@ -1,5 +1,11 @@
 # Journal des modifications : PrivaNAS.jar
 
+## 1.1.1
+
+### Corrigé
+
+- **« A Java Exception has occurred » au double-clic** : sous Windows, le double-clic sur un `.jar` lance souvent le vieux Java 8 de java.com même quand un Java récent est installé. Le `.jar` démarre maintenant par un petit lanceur compatible Java 8 qui cherche le Java 11+ le plus récent de l'ordinateur (Program Files, registre, `JAVA_HOME`, `/usr/libexec/java_home`, `/usr/lib/jvm`…) et relance l'appli avec lui. S'il n'y en a aucun, une fenêtre explique quoi installer (Java 21 Temurin).
+
 ## 1.1.0
 
 ### Nouveautés

@@ -33,7 +33,7 @@ import javax.swing.table.*;
  */
 public final class PrivaNASApp {
 
-    static final String VERSION = "1.1.0";
+    static final String VERSION = "1.1.1";
     static final Color ACCENT = Theme.ACCENT;
     static final Color MUTED = Theme.INK_SOFT;
 
