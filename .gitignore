@@ -20,3 +20,7 @@
 # Divers
 .DS_Store
 Thumbs.db
+
+# Application Java : le .jar est publié dans les Releases
+/client-java/*.jar
+/client-java/build/

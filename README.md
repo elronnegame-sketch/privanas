@@ -97,7 +97,16 @@ Pour tester dans Proxmox : une VM de 2 Go de RAM, un disque système de 16 Go et
 
 ### 1. Récupérer l'ISO
 
-[Construis l'ISO](#construire-liso) depuis ce dépôt sur une machine Debian 13. Les versions prêtes à télécharger seront publiées dans les **Releases** du dépôt.
+Télécharge **`privanas-0.5.8-amd64.iso`** dans les [Releases](https://github.com/elronnegame-sketch/privanas/releases) et vérifie son empreinte avec le fichier `SHA256SUMS` :
+
+```bash
+sha256sum -c SHA256SUMS            # Linux / macOS
+```
+```powershell
+Get-FileHash privanas-0.5.8-amd64.iso -Algorithm SHA256   # Windows
+```
+
+Tu peux aussi [construire l'ISO](#construire-liso) toi-même depuis ce dépôt.
 
 ### 2. Écrire l'ISO sur une clé USB
 
@@ -203,6 +212,36 @@ PrivaNAS ouvre le partage NFS `proxmox-backup` aux nœuds, ajoute le stockage `p
 
 ### Application PC / Mac
 
+#### PrivaNAS.jar : un seul fichier pour Windows, macOS et Linux
+
+![Application PrivaNAS](client-java/docs/capture.png)
+
+Télécharge **`PrivaNAS.jar`** dans les [Releases](https://github.com/elronnegame-sketch/privanas/releases) et double-clique dessus. C'est le même fichier sur tous les systèmes. Il faut **Java 11 ou plus récent** ([Adoptium Temurin](https://adoptium.net), gratuit).
+
+```bash
+java -jar PrivaNAS.jar     # si le double-clic n'ouvre rien
+```
+
+- Trouve tout seul les NAS du réseau local, ou se connecte à une adresse saisie.
+- Jumelage avec un compte NAS ou administrateur : l'appareil reçoit un **jeton**, le mot de passe n'est pas gardé.
+- Parcours des partages et du dossier personnel, **envoi** (bouton ou **glisser-déposer**, dossiers compris), **téléchargement** dans Téléchargements, ouverture avec l'application par défaut, renommage, suppression, nouveau dossier.
+- Fichiers déjà présents : proposition de les remplacer. Programmes et scripts (`.exe`, `.bat`, `.sh`…) jamais ouverts directement.
+- **Monter le partage** : ouvre `\\nas\partage` dans l'Explorateur Windows ou `smb://` dans le Finder.
+- **Déconnecter cet ordinateur** révoque son jeton sur le NAS.
+- Jeton enregistré dans le profil utilisateur, lisible par ce seul compte (`%APPDATA%\PrivaNAS` sous Windows, `~/Library/Application Support/PrivaNAS` sous macOS, `~/.config/privanas` sous Linux).
+
+Raccourcis : `Entrée` ouvrir, `Retour arrière` dossier précédent, `F2` renommer, `Suppr` supprimer, `F5` actualiser.
+
+Compiler soi-même (JDK 11+, aucune dépendance) :
+
+```bash
+cd client-java
+javac --release 11 -encoding UTF-8 -d build $(find src -name '*.java')
+jar --create --file PrivaNAS.jar --main-class fr.privahost.privanas.PrivaNASApp -C build .
+```
+
+#### Application native (Tauri)
+
 Application **Tauri 2** dans `client/` :
 - trouve le NAS sur le réseau local, se jumelle avec un compte administrateur ou utilisateur ;
 - parcourt, envoie, télécharge, ouvre, renomme, supprime des fichiers ;
@@ -295,7 +334,8 @@ Non. Les données sont sur les disques du pool. Réinstalle PrivaNAS, puis réat
 privanas/
 ├── src/            démon privanasd (Rust / axum)
 ├── web/            interface web (index.html, app.js, style.css) + vendor/ (xterm.js, noVNC, polices)
-├── client/         application PC/Mac (Tauri 2 : src-tauri/ + ui/)
+├── client/         application PC/Mac native (Tauri 2 : src-tauri/ + ui/)
+├── client-java/    application PrivaNAS.jar (Java Swing, un seul fichier, sans dépendance)
 ├── iso/            construction de l'ISO (build.sh, publish.sh, config/ live-build, branding/)
 ├── tools/          ecrire-cle-usb.ps1, smoke-test.ps1
 └── .github/workflows/client.yml   build de l'application Mac/Windows
@@ -432,7 +472,8 @@ L'interface reprend la charte graphique de **[privahost.fr](https://privahost.fr
 
 ## Feuille de route
 
-- [ ] ISO prête à télécharger dans les Releases
+- [x] ISO prête à télécharger dans les Releases
+- [x] Application Java en un seul fichier pour Windows, macOS et Linux
 - [ ] Certificat HTTPS Let's Encrypt
 - [ ] Application macOS signée et notarisée (secrets `APPLE_*` prêts dans le workflow)
 - [ ] Rôles et droits par utilisateur dans l'administration
