@@ -220,7 +220,9 @@ PrivaNAS ouvre le partage NFS `proxmox-backup` aux nœuds, ajoute le stockage `p
 
 Télécharge **`PrivaNAS.jar`** dans les [Releases](https://github.com/elronnegame-sketch/privanas/releases) et double-clique dessus. C'est le même fichier sur tous les systèmes. Il faut **Java 11 ou plus récent** ([Adoptium Temurin](https://adoptium.net), gratuit). Si le double-clic ouvre un vieux Java 8 (fréquent sous Windows), l'appli trouve toute seule le Java récent installé et se relance avec.
 
-Version actuelle : **1.1.0** (voir le [journal des modifications](client-java/CHANGELOG.md)).
+Version actuelle : **1.1.1** (voir le [journal des modifications](client-java/CHANGELOG.md)).
+
+**Mac sans Java 11 ?** Télécharge plutôt **`PrivaNAS-Java8.jar`** : la même application, compatible avec le Java 8 de java.com (macOS 10.8 et plus récent). Voir [client-java8](client-java8/README.md).
 
 ```bash
 java -jar PrivaNAS.jar     # si le double-clic n'ouvre rien
@@ -370,9 +372,11 @@ privanas/
 ├── web/            interface web (index.html, app.js, style.css) + vendor/ (xterm.js, noVNC, polices)
 ├── client/         application PC/Mac native (Tauri 2 : src-tauri/ + ui/)
 ├── client-java/    application PrivaNAS.jar (Java Swing, un seul fichier, sans dépendance)
+├── client-java8/   édition Java 8 de PrivaNAS.jar pour les vieux Mac (PrivaNAS-Java8.jar)
 ├── iso/            construction de l'ISO (build.sh, publish.sh, config/ live-build, branding/)
 ├── tools/          ecrire-cle-usb.ps1, smoke-test.ps1
-└── .github/workflows/client.yml   build de l'application Mac/Windows
+├── .github/workflows/client.yml        build de l'application Mac/Windows
+└── .github/workflows/client-java8.yml  build de PrivaNAS-Java8.jar (tag java8-v*)
 ```
 
 | Module | Rôle |
@@ -509,6 +513,7 @@ L'interface reprend la charte graphique de **[privahost.fr](https://privahost.fr
 - [x] ISO prête à télécharger dans les Releases
 - [x] Application Java en un seul fichier pour Windows, macOS et Linux
 - [x] Partages montés comme disques sur le PC (application Java 1.1.0)
+- [x] Édition Java 8 pour les Mac sans Java 11 (PrivaNAS-Java8.jar)
 - [ ] Certificat HTTPS Let's Encrypt
 - [ ] Application macOS signée et notarisée (secrets `APPLE_*` prêts dans le workflow)
 - [ ] Rôles et droits par utilisateur dans l'administration
