@@ -1,0 +1,56 @@
+# Construit PrivaNAS-Java8.jar : édition du client Java compatible Java 8 (vieux Mac, Java de java.com).
+# Se lance à chaque tag « java8-v* », à chaque modification de client-java8/, ou à la main (Actions → Run workflow).
+name: PrivaNAS Java 8 (Mac)
+
+on:
+  workflow_dispatch:
+  push:
+    # Sans « branches », seuls les tags déclenchent le workflow ; « paths » ne filtre que les branches.
+    branches: ["**"]
+    tags: ["java8-v*"]
+    paths: ["client-java8/**", ".github/workflows/client-java8.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Compilé avec un vrai JDK 8 : garantit qu'aucune API Java 9+ n'est utilisée.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
+
+      - name: Compilation (bytecode Java 8)
+        working-directory: client-java8
+        run: |
+          rm -rf out && mkdir -p out
+          javac -encoding UTF-8 -source 8 -target 8 -d out $(find src -name '*.java')
+          printf 'Main-Class: fr.privahost.privanas.Launcher\n' > manifest.txt
+          jar cfm PrivaNAS-Java8.jar manifest.txt -C out .
+          ls -l PrivaNAS-Java8.jar
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrivaNAS-Java8
+          path: client-java8/PrivaNAS-Java8.jar
+
+      - name: Release (sur tag)
+        if: startsWith(github.ref, 'refs/tags/java8-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: client-java8/PrivaNAS-Java8.jar
+          name: "PrivaNAS Java 8 (Mac) ${{ github.ref_name }}"
+          body: |
+            PrivaNAS pour Mac avec Java 8 : double-clique sur PrivaNAS-Java8.jar.
+
+            **Premier lancement sur Mac** (application non signée par Apple) :
+            - macOS 14 et avant : clic droit sur le fichier → Ouvrir → Ouvrir.
+            - macOS 15 et après : double-clique une fois, puis Réglages Système → Confidentialité et sécurité → Ouvrir quand même.
+            - Ou dans le Terminal : `xattr -d com.apple.quarantine ~/Downloads/PrivaNAS-Java8.jar`
+          draft: false
+          make_latest: false
